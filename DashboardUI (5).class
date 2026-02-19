@@ -1,0 +1,151 @@
+package backend.networks;
+
+import java.io.*;
+import java.net.*;
+import java.util.*;
+import java.util.concurrent.*;
+
+public class GameServer {
+    private static final int PORT = 5000;
+    private static final Map<String, Match> activeMatches = new ConcurrentHashMap<>();
+
+    public static void main(String[] args) {
+        System.out.println("Tic Tac Toe Server started on port " + PORT);
+        try (ServerSocket serverSocket = new ServerSocket(PORT)) {
+            while (true) {
+                Socket clientSocket = serverSocket.accept();
+                new ClientHandler(clientSocket).start();
+            }
+        } catch (IOException e) {
+            e.printStackTrace();
+        }
+    }
+
+    private static class ClientHandler extends Thread {
+        private Socket socket;
+        private PrintWriter out;
+        private BufferedReader in;
+        private String matchCode;
+        private String username;
+
+        public ClientHandler(Socket socket) {
+            this.socket = socket;
+        }
+
+        public void run() {
+            try {
+                in = new BufferedReader(new InputStreamReader(socket.getInputStream()));
+                out = new PrintWriter(socket.getOutputStream(), true);
+
+                String inputLine;
+                while ((inputLine = in.readLine()) != null) {
+                    System.out.println("Received: " + inputLine);
+                    String[] parts = inputLine.split(":");
+                    String command = parts[0];
+
+                    switch (command) {
+                        case "CREATE":
+                            String creatorName = parts[1];
+                            String name = parts[2];
+                            String code = generateCode(6);
+                            Match match = new Match(code, name, this, creatorName);
+                            activeMatches.put(code, match);
+                            out.println("CREATED:" + code);
+                            this.matchCode = code;
+                            this.username = creatorName;
+                            break;
+
+                        case "JOIN":
+                            String joinerName = parts[1];
+                            String joinCode = parts[2];
+                            Match m = activeMatches.get(joinCode);
+                            if (m != null && m.joiner == null) {
+                                m.joiner = this;
+                                m.joinerName = joinerName;
+                                this.matchCode = joinCode;
+                                this.username = joinerName;
+                                out.println("JOINED:SUCCESS:" + m.matchName + ":" + m.creatorName);
+                                m.creator.out.println("PLAYER_JOINED:" + joinerName);
+                            } else {
+                                out.println("JOINED:ERROR:Invalid code or match full");
+                            }
+                            break;
+
+                        case "MOVE":
+                            int index = Integer.parseInt(parts[1]);
+                            Match currentMatch = activeMatches.get(matchCode);
+                            if (currentMatch != null) {
+                                if (this == currentMatch.creator && currentMatch.joiner != null) {
+                                    currentMatch.joiner.out.println("OPPONENT_MOVE:" + index);
+                                } else if (this == currentMatch.joiner) {
+                                    currentMatch.creator.out.println("OPPONENT_MOVE:" + index);
+                                }
+                            }
+                            break;
+
+                        case "CHAT":
+                            String msg = parts[1];
+                            Match chatMatch = activeMatches.get(matchCode);
+                            if (chatMatch != null) {
+                                if (this == chatMatch.creator && chatMatch.joiner != null) {
+                                    chatMatch.joiner.out.println("CHAT:" + msg);
+                                } else if (this == chatMatch.joiner) {
+                                    chatMatch.creator.out.println("CHAT:" + msg);
+                                }
+                            }
+                            break;
+
+                        case "QUIT":
+                            handleDisconnect();
+                            return;
+                    }
+                }
+            } catch (IOException e) {
+                handleDisconnect();
+            }
+        }
+
+        private void handleDisconnect() {
+            if (matchCode != null) {
+                Match m = activeMatches.get(matchCode);
+                if (m != null) {
+                    if (this == m.creator && m.joiner != null) {
+                        m.joiner.out.println("OPPONENT_QUIT");
+                    } else if (this == m.joiner) {
+                        m.creator.out.println("OPPONENT_QUIT");
+                    }
+                    activeMatches.remove(matchCode);
+                }
+            }
+            try {
+                socket.close();
+            } catch (IOException e) {
+            }
+        }
+    }
+
+    private static class Match {
+        String code;
+        String matchName;
+        ClientHandler creator;
+        ClientHandler joiner;
+        String creatorName;
+        String joinerName;
+
+        Match(String code, String matchName, ClientHandler creator, String creatorName) {
+            this.code = code;
+            this.matchName = matchName;
+            this.creator = creator;
+            this.creatorName = creatorName;
+        }
+    }
+
+    private static String generateCode(int len) {
+        String chars = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
+        Random r = new Random();
+        StringBuilder sb = new StringBuilder();
+        for (int i = 0; i < len; i++)
+            sb.append(chars.charAt(r.nextInt(chars.length())));
+        return sb.toString();
+    }
+}
